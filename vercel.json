@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "name": "dental-clinic-ai",
+  "buildCommand": "npm run build",
+  "devCommand": "npm run dev",
+  "installCommand": "npm install",
+  "framework": "nextjs",
+  "crons": [
+    {
+      "path": "/api/cron/reminders",
+      "schedule": "0 * * * *"
+    }
+  ],
+  "env": {
+    "NEXT_PUBLIC_SUPABASE_URL": "@supabase_url",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY": "@supabase_anon_key",
+    "SUPABASE_SERVICE_ROLE_KEY": "@supabase_service_role_key",
+    "ANTHROPIC_API_KEY": "@anthropic_api_key",
+    "WHATSAPP_API_TOKEN": "@whatsapp_api_token",
+    "WHATSAPP_PHONE_NUMBER_ID": "@whatsapp_phone_number_id",
+    "WHATSAPP_WEBHOOK_VERIFY_TOKEN": "@whatsapp_webhook_verify_token",
+    "MPESA_CONSUMER_KEY": "@mpesa_consumer_key",
+    "MPESA_CONSUMER_SECRET": "@mpesa_consumer_secret",
+    "MPESA_SHORTCODE": "@mpesa_shortcode",
+    "MPESA_PASSKEY": "@mpesa_passkey",
+    "MPESA_CALLBACK_URL": "@mpesa_callback_url",
+    "AT_API_KEY": "@at_api_key",
+    "AT_USERNAME": "@at_username",
+    "CRON_SECRET": "@cron_secret",
+    "CLINIC_PHONE": "@clinic_phone"
+  }
+}
