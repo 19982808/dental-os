@@ -1,7 +1,7 @@
 import crypto from 'crypto'
+
 // ============================================================
-// M-PESA DARAJA API - STK PUSH (Lipa Na M-Pesa Online)
-// Docs: https://developer.safaricom.co.ke/Documentation
+// M-PESA DARAJA API - STK PUSH
 // ============================================================
 
 const IS_SANDBOX = process.env.MPESA_ENVIRONMENT !== 'production'
@@ -9,54 +9,64 @@ const MPESA_BASE = IS_SANDBOX
   ? 'https://sandbox.safaricom.co.ke'
   : 'https://api.safaricom.co.ke'
 
-// ── Get OAuth Token ────────────────────────────────────────────
+// ================= OAUTH TOKEN =================
 async function getMpesaToken(): Promise<string> {
   const key = process.env.MPESA_CONSUMER_KEY!
   const secret = process.env.MPESA_CONSUMER_SECRET!
   const credentials = Buffer.from(`${key}:${secret}`).toString('base64')
 
-  const response = await fetch(`${MPESA_BASE}/oauth/v1/generate?grant_type=client_credentials`, {
-    method: 'GET',
-    headers: { Authorization: `Basic ${credentials}` },
-  })
+  const response = await fetch(
+    `${MPESA_BASE}/oauth/v1/generate?grant_type=client_credentials`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Basic ${credentials}` },
+    }
+  )
 
-  if (!response.ok) throw new Error('Failed to get M-Pesa OAuth token')
+  if (!response.ok) throw new Error('Failed to get M-Pesa token')
+
   const data = await response.json()
   return data.access_token
 }
 
-// ── Generate Password ──────────────────────────────────────────
-function generatePassword(shortcode: string, passkey: string, timestamp: string): string {
-  const str = shortcode + passkey + timestamp
-  return Buffer.from(str).toString('base64')
+// ================= HELPERS =================
+function generatePassword(
+  shortcode: string,
+  passkey: string,
+  timestamp: string
+): string {
+  return Buffer.from(shortcode + passkey + timestamp).toString('base64')
 }
 
-// ── Get Timestamp ──────────────────────────────────────────────
 function getTimestamp(): string {
   const now = new Date()
-  return now.getFullYear().toString() +
+  return (
+    now.getFullYear().toString() +
     String(now.getMonth() + 1).padStart(2, '0') +
     String(now.getDate()).padStart(2, '0') +
     String(now.getHours()).padStart(2, '0') +
     String(now.getMinutes()).padStart(2, '0') +
     String(now.getSeconds()).padStart(2, '0')
+  )
 }
 
-// ── Format Phone ───────────────────────────────────────────────
 function formatMpesaPhone(phone: string): string {
   let clean = phone.replace(/[\s\-\(\)\+]/g, '')
+
   if (clean.startsWith('0')) clean = '254' + clean.slice(1)
-  if (clean.startsWith('+254')) clean = clean.slice(1)
+  if (clean.startsWith('254')) return clean
+  if (clean.startsWith('254')) return clean
+  if (clean.startsWith('254')) return clean
+
   return clean
 }
 
-// ── Types ──────────────────────────────────────────────────────
-
+// ================= TYPES =================
 export interface STKPushRequest {
-  phone: string          // Patient phone number
-  amount: number         // Amount in KES (whole number)
-  invoice_number: string // Your invoice reference
-  patient_name: string   // For description
+  phone: string
+  amount: number
+  invoice_number: string
+  patient_name: string
   account_reference?: string
 }
 
@@ -80,14 +90,18 @@ export interface MpesaCallbackResult {
   error_message?: string
 }
 
-// ── STK Push (prompt payment on customer's phone) ──────────────
-export async function initiateStkPush(req: STKPushRequest): Promise<STKPushResult> {
+// ================= STK PUSH =================
+export async function initiateStkPush(
+  req: STKPushRequest
+): Promise<STKPushResult> {
   try {
     const token = await getMpesaToken()
+
     const shortcode = process.env.MPESA_SHORTCODE!
     const passkey = process.env.MPESA_PASSKEY!
     const timestamp = getTimestamp()
     const password = generatePassword(shortcode, passkey, timestamp)
+
     const phone = formatMpesaPhone(req.phone)
 
     const payload = {
@@ -95,23 +109,29 @@ export async function initiateStkPush(req: STKPushRequest): Promise<STKPushResul
       Password: password,
       Timestamp: timestamp,
       TransactionType: 'CustomerPayBillOnline',
-      Amount: Math.ceil(req.amount), // M-Pesa requires whole numbers
+      Amount: Math.ceil(req.amount),
       PartyA: phone,
       PartyB: shortcode,
       PhoneNumber: phone,
       CallBackURL: process.env.MPESA_CALLBACK_URL!,
       AccountReference: req.account_reference || req.invoice_number,
-      TransactionDesc: `Payment for ${req.invoice_number} - ${req.patient_name}`.slice(0, 50),
+      TransactionDesc: `Payment ${req.invoice_number} - ${req.patient_name}`.slice(
+        0,
+        50
+      ),
     }
 
-    const response = await fetch(`${MPESA_BASE}/mpesa/stkpush/v1/processrequest`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    })
+    const response = await fetch(
+      `${MPESA_BASE}/mpesa/stkpush/v1/processrequest`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }
+    )
 
     const data = await response.json()
 
@@ -124,70 +144,49 @@ export async function initiateStkPush(req: STKPushRequest): Promise<STKPushResul
       }
     }
 
-    return { success: false, error: data.errorMessage || data.ResponseDescription || 'STK push failed' }
+    return {
+      success: false,
+      error:
+        data.errorMessage ||
+        data.ResponseDescription ||
+        'STK push failed',
+    }
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'M-Pesa error' }
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'M-Pesa error',
+    }
   }
 }
 
-// ── STK Push Query (check status) ─────────────────────────────
-export async function queryStkPushStatus(checkoutRequestId: string): Promise<{
-  success: boolean
-  status?: string
-  error?: string
-}> {
+// ================= CALLBACK PARSER =================
+export function parseMpesaCallback(
+  body: Record<string, unknown>
+): MpesaCallbackResult {
   try {
-    const token = await getMpesaToken()
-    const shortcode = process.env.MPESA_SHORTCODE!
-    const passkey = process.env.MPESA_PASSKEY!
-    const timestamp = getTimestamp()
-    const password = generatePassword(shortcode, passkey, timestamp)
-
-    const response = await fetch(`${MPESA_BASE}/mpesa/stkpushquery/v1/query`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        BusinessShortCode: shortcode,
-        Password: password,
-        Timestamp: timestamp,
-        CheckoutRequestID: checkoutRequestId,
-      }),
-    })
-
-    const data = await response.json()
-    return { success: data.ResultCode === '0', status: data.ResultDesc }
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Query failed' }
-  }
-}
-
-// ── Parse M-Pesa Callback ──────────────────────────────────────
-export function parseMpesaCallback(body: Record<string, unknown>): MpesaCallbackResult {
-  try {
-    const stk = (body.Body as Record<string, unknown>)?.stkCallback as Record<string, unknown>
+    const stk = (body.Body as any)?.stkCallback
     const resultCode = stk.ResultCode as number
     const success = resultCode === 0
 
     const base: MpesaCallbackResult = {
       success,
-      checkout_request_id: stk.CheckoutRequestID as string,
-      merchant_request_id: stk.MerchantRequestID as string,
+      checkout_request_id: stk.CheckoutRequestID,
+      merchant_request_id: stk.MerchantRequestID,
     }
 
     if (success) {
-      const items = (stk.CallbackMetadata as Record<string, unknown>)?.Item as Record<string, unknown>[]
-      const get = (name: string) => items?.find(i => i.Name === name)?.Value
+      const items = stk.CallbackMetadata?.Item || []
 
-      base.amount = get('Amount') as number
-      base.mpesa_receipt = get('MpesaReceiptNumber') as string
+      const get = (name: string) =>
+        items.find((i: any) => i.Name === name)?.Value
+
+      base.amount = get('Amount')
+      base.mpesa_receipt = get('MpesaReceiptNumber')
       base.phone = String(get('PhoneNumber') || '')
       base.transaction_date = String(get('TransactionDate') || '')
     } else {
       base.error_code = String(resultCode)
-      base.error_message = stk.ResultDesc as string
+      base.error_message = stk.ResultDesc
     }
 
     return base
@@ -199,9 +198,56 @@ export function parseMpesaCallback(body: Record<string, unknown>): MpesaCallback
       error_message: 'Failed to parse callback',
     }
   }
-  import crypto from 'crypto'
+}
 
-export function verifyMpesaSignature(body: string, signature: string) {
+// ================= STATUS QUERY =================
+export async function queryStkPushStatus(
+  checkoutRequestId: string
+) {
+  try {
+    const token = await getMpesaToken()
+
+    const shortcode = process.env.MPESA_SHORTCODE!
+    const passkey = process.env.MPESA_PASSKEY!
+    const timestamp = getTimestamp()
+    const password = generatePassword(shortcode, passkey, timestamp)
+
+    const response = await fetch(
+      `${MPESA_BASE}/mpesa/stkpushquery/v1/query`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          BusinessShortCode: shortcode,
+          Password: password,
+          Timestamp: timestamp,
+          CheckoutRequestID: checkoutRequestId,
+        }),
+      }
+    )
+
+    const data = await response.json()
+
+    return {
+      success: data.ResultCode === '0',
+      status: data.ResultDesc,
+    }
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Query failed',
+    }
+  }
+}
+
+// ================= SECURITY =================
+export function verifyMpesaSignature(
+  body: string,
+  signature: string
+): boolean {
   const secret = process.env.MPESA_CONSUMER_SECRET || ''
 
   const hash = crypto
@@ -210,5 +256,4 @@ export function verifyMpesaSignature(body: string, signature: string) {
     .digest('hex')
 
   return hash === signature
-}
 }
