@@ -13,7 +13,7 @@ type PaymentRow = {
   amount: number
 }
 
-type MpesaTxn = {
+type MpesaTransaction = {
   invoice_id: string
   checkout_request_id: string
   merchant_request_id: string
@@ -21,19 +21,21 @@ type MpesaTxn = {
   phone: string
 }
 
-type CallbackTxn = {
-  invoice_id: string
-  invoices: {
-    id: string
-    invoice_number: string
-    patient_id: string
-    total_amount: number
-    patients: {
-      first_name: string
-      last_name: string
-      phone: string
-    }
+type MpesaCallbackInvoice = {
+  id: string
+  invoice_number: string
+  patient_id: string
+  total_amount: number
+  patients: {
+    first_name: string
+    last_name: string
+    phone: string
   }
+}
+
+type MpesaCallbackTxn = {
+  invoice_id: string
+  invoices: MpesaCallbackInvoice
 }
 
 // ================= ROUTER =================
@@ -53,7 +55,7 @@ async function handleStkPush(request: NextRequest) {
     const body = await request.json()
     const { invoice_id, phone, amount, invoice_number, patient_name } = body
 
-    if (!phone || !amount || !invoice_id) {
+    if (!invoice_id || !phone || !amount) {
       return NextResponse.json(
         { error: 'Missing required fields' },
         { status: 400 }
@@ -65,13 +67,18 @@ async function handleStkPush(request: NextRequest) {
       amount: Number(amount),
       invoice_number: invoice_number || invoice_id,
       patient_name: patient_name || 'Patient',
-      account_reference: invoice_number,
+      account_reference: invoice_number || invoice_id,
     })
 
+    // Save pending transaction
     if (result.success) {
+      if (!result.checkout_request_id || !result.merchant_request_id) {
+        throw new Error('Invalid STK response')
+      }
+
       const supabase = createAdminClient()
 
-      const txn: MpesaTxn = {
+      const txn: MpesaTransaction = {
         invoice_id,
         checkout_request_id: result.checkout_request_id,
         merchant_request_id: result.merchant_request_id,
@@ -90,9 +97,10 @@ async function handleStkPush(request: NextRequest) {
 
     return NextResponse.json(result)
   } catch (err) {
-    console.error('STK error:', err)
+    console.error('STK Push Error:', err)
+
     return NextResponse.json(
-      { success: false, error: 'Internal error' },
+      { success: false, error: 'Internal server error' },
       { status: 500 }
     )
   }
@@ -106,7 +114,11 @@ async function handleCallback(request: NextRequest) {
 
     const supabase = createAdminClient()
 
-    // 1. Check duplicate callback (CRITICAL)
+    if (!result.checkout_request_id || !result.mpesa_receipt) {
+      return NextResponse.json({ ResultCode: 0, ResultDesc: 'Accepted' })
+    }
+
+    // ================= IDENTITY GUARD (NO DUPLICATES) =================
     const { data: existing } = await supabase
       .from('payments')
       .select('id')
@@ -120,7 +132,7 @@ async function handleCallback(request: NextRequest) {
       })
     }
 
-    // 2. Load transaction + invoice
+    // ================= LOAD TRANSACTION =================
     const { data: txnRaw } = await supabase
       .from('mpesa_transactions')
       .select(`
@@ -140,7 +152,8 @@ async function handleCallback(request: NextRequest) {
       .eq('checkout_request_id', result.checkout_request_id)
       .single()
 
-    const txn = txnRaw as CallbackTxn | null
+    const txn = txnRaw as MpesaCallbackTxn | null
+
     if (!txn) {
       return NextResponse.json({ ResultCode: 0, ResultDesc: 'Accepted' })
     }
@@ -148,32 +161,32 @@ async function handleCallback(request: NextRequest) {
     const invoice = txn.invoices
     const patient = invoice.patients
 
-    // 3. Insert payment (safe + idempotent DB also recommended)
-    await supabase.from('payments').insert({
-      invoice_id: txn.invoice_id,
-      patient_id: invoice.patient_id,
-      amount: result.amount,
-      payment_method: 'mpesa',
-      reference_number: result.mpesa_receipt,
-      payment_date: new Date().toISOString(),
-      notes: `M-Pesa ${result.mpesa_receipt}`,
-    }).catch(console.error)
+    // ================= INSERT PAYMENT =================
+    await supabase
+      .from('payments')
+      .insert({
+        invoice_id: txn.invoice_id,
+        patient_id: invoice.patient_id,
+        amount: result.amount || 0,
+        payment_method: 'mpesa',
+        reference_number: result.mpesa_receipt,
+        payment_date: new Date().toISOString(),
+        notes: `M-Pesa ${result.mpesa_receipt}`,
+      })
+      .catch(console.error)
 
-    // 4. Recalculate totals
+    // ================= RECALCULATE TOTALS =================
     const { data: payments } = await supabase
       .from('payments')
       .select('amount')
       .eq('invoice_id', txn.invoice_id)
 
     const totalPaid = (payments ?? []).reduce(
-      (s: number, p: PaymentRow) => s + p.amount,
+      (sum: number, p: PaymentRow) => sum + p.amount,
       0
     )
 
-    const balanceDue = Math.max(
-      0,
-      invoice.total_amount - totalPaid
-    )
+    const balanceDue = Math.max(0, invoice.total_amount - totalPaid)
 
     const status =
       balanceDue <= 0 ? 'paid' : totalPaid > 0 ? 'partial' : 'unpaid'
@@ -187,7 +200,7 @@ async function handleCallback(request: NextRequest) {
       })
       .eq('id', txn.invoice_id)
 
-    // 5. Notifications (NON-BLOCKING)
+    // ================= NOTIFICATIONS (NON-BLOCKING) =================
     const clinicName =
       process.env.NEXT_PUBLIC_CLINIC_NAME || 'Dental Clinic'
 
@@ -195,7 +208,7 @@ async function handleCallback(request: NextRequest) {
       patient_name: `${patient.first_name} ${patient.last_name}`,
       patient_phone: patient.phone,
       invoice_number: invoice.invoice_number,
-      amount_paid: result.amount,
+      amount_paid: result.amount || 0,
       payment_method: `M-Pesa (${result.mpesa_receipt})`,
       balance_due: balanceDue,
       clinic_name: clinicName,
@@ -204,19 +217,19 @@ async function handleCallback(request: NextRequest) {
     smsPaymentReceived({
       patient_name: patient.first_name,
       patient_phone: patient.phone,
-      amount: result.amount,
+      amount: result.amount || 0,
       invoice: invoice.invoice_number,
       balance: balanceDue,
       clinic_name: clinicName,
     }).catch(console.error)
 
-    // 6. Always return OK to Safaricom
+    // ================= ALWAYS ACK SAFARICOM =================
     return NextResponse.json({
       ResultCode: 0,
       ResultDesc: 'Accepted',
     })
   } catch (err) {
-    console.error('Callback error:', err)
+    console.error('Callback Error:', err)
 
     return NextResponse.json({
       ResultCode: 0,
@@ -225,7 +238,7 @@ async function handleCallback(request: NextRequest) {
   }
 }
 
-// ================= QUERY =================
+// ================= QUERY STATUS =================
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
   const checkoutRequestId = searchParams.get('checkout_request_id')
