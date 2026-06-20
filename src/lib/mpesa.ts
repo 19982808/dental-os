@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 // ============================================================
 // M-PESA DARAJA API - STK PUSH (Lipa Na M-Pesa Online)
 // Docs: https://developer.safaricom.co.ke/Documentation
