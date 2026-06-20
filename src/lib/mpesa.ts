@@ -198,4 +198,16 @@ export function parseMpesaCallback(body: Record<string, unknown>): MpesaCallback
       error_message: 'Failed to parse callback',
     }
   }
+  import crypto from 'crypto'
+
+export function verifyMpesaSignature(body: string, signature: string) {
+  const secret = process.env.MPESA_CONSUMER_SECRET || ''
+
+  const hash = crypto
+    .createHmac('sha256', secret)
+    .update(body)
+    .digest('hex')
+
+  return hash === signature
+}
 }
